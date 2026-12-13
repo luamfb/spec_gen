@@ -121,12 +121,17 @@ fn parent(child_pid: Pid, child_path: &CStr) {
         "failed to set breakpoints",
         child_pid);
 
+    let mut trace = Vec::new();
     loop {
-        let child_running = parent_unwrap_error(
+        let (child_running, opt_fn_call_data) = parent_unwrap_error(
             tracer.resume_child_proc(),
             "failed to resume child process",
             child_pid);
+        if let Some(fn_call_data) = opt_fn_call_data {
+            trace.push(fn_call_data);
+        }
         if !child_running {
+            println!("{:?}", trace);
             break;
         }
     }
@@ -166,6 +171,24 @@ impl Hash for FnData {
         self.name.hash(state);
     }
 }
+
+#[derive(Debug)]
+enum FnCallArg {
+    Integer(libc::c_ulonglong),
+    Float(f32),
+}
+
+/// data associated with a specific instance of a function call
+#[derive(Debug)]
+struct FnCallData {
+    /// function's name
+    pub name: String,
+    /// name and value of each argument
+    pub args: Vec<(String, FnCallArg)>
+}
+
+/// The trace of a single execution.
+type Trace = Vec<FnCallData>;
 
 /// Currently supported architectures.
 #[derive(Debug)]
@@ -289,7 +312,9 @@ impl Tracer {
 
     /// Resume child process, and if a breakpoint is hit, single-step it.
     /// Returns true if child process is still running, false if it terminated.
-    pub fn resume_child_proc(&self) -> anyhow::Result<bool> {
+    /// Also returns the data from a function call if we're the child is at a
+    /// breakpoint in the beginning of a function.
+    pub fn resume_child_proc(&self) -> anyhow::Result<(bool, Option<FnCallData>)> {
         debug!("continuing child process");
         ptrace::cont(self.child_pid, None)
             .context("PTRACE_CONT operation failed")?;
@@ -298,17 +323,17 @@ impl Tracer {
         match wstatus {
             WaitStatus::Exited(_, exit_code) => {
                 info!("child process exited with code {}", exit_code);
-                Ok(false)
+                Ok((false, None))
             },
             WaitStatus::Signaled(_, sig, _) => {
                 info!("child process killed by signal {}", sig);
-                Ok(false)
+                Ok((false, None))
             },
             WaitStatus::Stopped(_, Signal::SIGTRAP)
             | WaitStatus::PtraceEvent(_, Signal::SIGTRAP, _) => {
                 info!("child process stopped with SIGTRAP");
-                self.single_step_breakpoint()?;
-                Ok(true)
+                let fn_call_data = self.single_step_breakpoint()?;
+                Ok((true, Some(fn_call_data)))
             },
             WaitStatus::Stopped(_, sig)
             | WaitStatus::PtraceEvent(_, sig, _) => {
@@ -326,29 +351,30 @@ impl Tracer {
                             warn!("failed to send signal {} to child: '{:?}'",
                                 sig, e);
                         }
-                        Ok(false)
+                        Ok((false, None))
                     },
                     _ => {
                         info!("child stopped by non-fatal signal {}", sig);
-                        Ok(true)
+                        Ok((true, None))
                     },
                 }
             },
             WaitStatus::Continued(_) => {
                 warn!("waitpid() should not have reported 'Continued' status");
-                Ok(true)
+                Ok((true, None))
             },
             WaitStatus::StillAlive => {
                 warn!("waitpid() should not have reported 'StillAlive' status");
-                Ok(true)
+                Ok((true, None))
             },
-            _ => Ok(true),
+            _ => Ok((true, None)),
         }
     }
 
     /// Restores the original instruction at the breakpoint's address,
     /// executes it, then reinserts the breakpoint.
-    fn single_step_breakpoint(&self) -> anyhow::Result<()> {
+    /// Returns the data collected from the function call.
+    fn single_step_breakpoint(&self) -> anyhow::Result<FnCallData> {
         let regs = ptrace::getregs(self.child_pid)
             .context("PTRACE_GETREGS operation failed")?;
 
@@ -364,7 +390,7 @@ impl Tracer {
             Some(data) => data,
         };
 
-        self.print_fn_call(&fn_data)?;
+        let fn_call_data = self.collect_fn_call(&fn_data)?;
 
         let original_instr = match fn_data.original_instr.get() {
             None => bail!("no original instruction saved for function {}",
@@ -398,12 +424,10 @@ impl Tracer {
         };
 
         self.set_breakpoint_at(addr, original_instr)?;
-        Ok(())
+        Ok(fn_call_data)
     }
 
-    fn print_fn_call(&self, fn_data: &FnData) -> anyhow::Result<()> {
-        // TODO print local vars as well
-
+    fn collect_fn_call(&self, fn_data: &FnData) -> anyhow::Result<FnCallData> {
         let general_regs = ptrace::getregs(self.child_pid)
             .context("PTRACE_GETREGS operation failed")?;
 
@@ -415,9 +439,12 @@ impl Tracer {
         let mut general_reg_index = 0;
         // same, for floating-point registers
         let mut float_reg_index = 0;
-        print!("{}(", fn_data.name);
+
+        let mut fn_call_data = FnCallData {
+            name: fn_data.name.clone(),
+            args: Vec::new(),
+        };
         for (param_name, param_loc) in fn_data.params.iter() {
-            print!("{}", param_name);
             match self.arch {
                 Architecture::X86_64 => {
                     let is_floating = match param_loc {
@@ -425,28 +452,27 @@ impl Tracer {
                         VarLocation::SseRegister => true,
                     };
                     if is_floating {
-                        match float_regs.xmm_space.get(float_reg_index) {
-                            Some(val) => print!(" = {},", f32::from_bits(*val)),
-                            None => print!(", "),
-                        };
-                        float_reg_index += 1;
+                        if let Some(fval) = float_regs.xmm_space.get(float_reg_index) {
+                            let arg = FnCallArg::Float(f32::from_bits(*fval));
+                            fn_call_data.args.push((param_name.clone(), arg));
+                            float_reg_index += 1;
+                        }
                     } else {
-                        match unix_x86_64_call_conv_nth_reg(
-                                &general_regs, general_reg_index) {
-                            Some(val) => print!(" = {},", val),
-                            None => print!(", "),
-                        };
-                        general_reg_index += 1;
+                        if let Some(ival) = unix_x86_64_call_conv_nth_reg(&general_regs, general_reg_index) {
+                            let arg = FnCallArg::Integer(ival);
+                            fn_call_data.args.push((param_name.clone(), arg));
+                            general_reg_index += 1;
+                        }
                     }
                 },
                 Architecture::I386 => {
                     // TODO get arguments from stack
-                    print!(", ");
+                    //print!(", ");
                 },
             };
         }
-        println!(")");
-        Ok(())
+        //println!(")");
+        Ok(fn_call_data)
     }
 }
 
