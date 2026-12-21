@@ -131,7 +131,10 @@ fn parent(child_pid: Pid, child_path: &CStr) {
             trace.push(fn_call_data);
         }
         if !child_running {
-            println!("{:?}", trace);
+            // child already exited, no need to use parent_unwrap_error here
+            Tracer::dump_trace(&trace, &mut io::stdout())
+                .context("failed to dump child process trace")
+                .unwrap();
             break;
         }
     }
@@ -265,6 +268,25 @@ impl Tracer {
             child_pid,
             debug_info,
         })
+    }
+    
+    /// Dump trace to a file.
+    pub fn dump_trace<W: io::Write>(trace: &Trace, writer: &mut W) -> anyhow::Result<()> {
+        for fn_call in trace.iter() {
+            write!(writer, "{}(", fn_call.name)?;
+            for (i, (arg_name, arg_val)) in fn_call.args.iter().enumerate() {
+                write!(writer, "{} = ", arg_name)?;
+                match arg_val {
+                    FnCallArg::Integer(n) => write!(writer, "{}", n)?,
+                    FnCallArg::Float(n) => write!(writer,"{}", n)?,
+                }
+                if i + 1 < fn_call.args.len() {
+                    write!(writer,", ")?;
+                }
+            }
+            writeln!(writer, ")")?;
+        }
+        Ok(())
     }
 
     /// Set a breakpoint at the beginning of each function that has a known address.
