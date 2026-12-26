@@ -21,6 +21,7 @@ mod tracer;
 
 use std::{
     fs,
+    ffi::CString,
     io,
 };
 
@@ -35,7 +36,14 @@ fn main() {
     env_logger::init();
 
     let mut cli = Cli::parse();
-    cli.args.insert(0, cli.cmd.clone()); // use command name as argv[0]
+    let cmd_full_path = fs::canonicalize(&cli.cmd)
+        .expect(&format!("failed to get full command path for '{:?}'", &cli.cmd));
 
-    tracer::fork_exec(&cli.cmd, &cli.args);
+    let cmd_cstr = CString::new(cmd_full_path.as_os_str().as_encoded_bytes())
+        .expect(&format!("failed to convert command path {:?} to C string", cmd_full_path.as_os_str()));
+
+    // use command name as argv[0]
+    cli.args.insert(0, cmd_cstr);
+
+    tracer::fork_exec(&cli.args[0], &cli.args);
 }

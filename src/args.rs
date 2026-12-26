@@ -17,14 +17,18 @@
 use clap::Parser;
 use std::{
     ffi::CString,
+    path::PathBuf,
 };
 
 #[derive(Parser)]
 #[command(name = "spec_gen")]
 #[command(about = "Generate specifications for C/C++ programs")]
 pub struct Cli {
-    /// Full path to command to be executed
-    pub cmd: CString,
-    /// Arguments to be passed to the command
+    /// Path to command to be executed and traced
+    #[arg(short, long)]
+    pub cmd: PathBuf,
+
+    /// Arguments to be passed to the tracee command
+    #[arg(long, value_delimiter = ',')]
     pub args: Vec<CString>,
 }
