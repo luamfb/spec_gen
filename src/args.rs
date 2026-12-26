@@ -28,7 +28,11 @@ pub struct Cli {
     #[arg(short, long)]
     pub cmd: PathBuf,
 
-    /// Arguments to be passed to the tracee command
+    /// Comma-separated list of arguments to be passed to the tracee
     #[arg(long, value_delimiter = ',')]
     pub args: Vec<CString>,
+
+    /// File to write the trace to.
+    #[arg(long)]
+    pub trace_outfile: Option<String>,
 }

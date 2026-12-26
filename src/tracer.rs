@@ -19,9 +19,9 @@ use std::{
     collections::{HashMap, HashSet},
     default::Default,
     fmt::Display,
-    fs,
+    fs::{self, File},
     hash::{Hash, Hasher},
-    io,
+    io::{self, Write},
     ffi::{
         CStr,
     },
@@ -60,7 +60,7 @@ use crate::{
 const X86_BREAK_INSTR : c_long = 0xcc; // int 3
 const X86_BREAK_INSTR_SIZE : u64 = 1; // size in bytes
 
-pub fn fork_exec<S: AsRef<CStr>>(cmd: &CStr, argv: &[S]) {
+pub fn fork_exec<S: AsRef<CStr>>(cmd: &CStr, argv: &[S], trace_outfile: Option<String>) {
     let orig_persona = personality::get()
         .expect("failed to get original persona");
 
@@ -70,7 +70,7 @@ pub fn fork_exec<S: AsRef<CStr>>(cmd: &CStr, argv: &[S]) {
             child(cmd, argv, orig_persona);
         },
         Ok(ForkResult::Parent {child : child_pid}) => {
-            parent(child_pid, cmd);
+            parent(child_pid, cmd, trace_outfile);
         },
     }
 }
@@ -94,7 +94,7 @@ fn child<S: AsRef<CStr>>(cmd: &CStr, argv: &[S], orig_persona: Persona) {
     async_safe_die(b"execv() failed!\n");
 }
 
-fn parent(child_pid: Pid, child_path: &CStr) {
+fn parent(child_pid: Pid, child_path: &CStr, trace_outfile: Option<String>) {
     info!("child PID: {}", child_pid);
 
     // child should have been sent a signal when calling execve()
@@ -132,7 +132,17 @@ fn parent(child_pid: Pid, child_path: &CStr) {
         }
         if !child_running {
             // child already exited, no need to use parent_unwrap_error here
-            Tracer::dump_trace(&trace, &mut io::stdout())
+            let mut outfile: Box<dyn Write> = match trace_outfile {
+                None => Box::new(io::stdout()),
+                Some(filename) => {
+                    let f = File::create(&filename).expect(
+                        &format!("failed to open file '{}' for writing trace",
+                            filename));
+
+                    Box::new(f)
+                },
+            };
+            Tracer::dump_trace(&trace, outfile.as_mut())
                 .context("failed to dump child process trace")
                 .unwrap();
             break;
@@ -271,7 +281,7 @@ impl Tracer {
     }
     
     /// Dump trace to a file.
-    pub fn dump_trace<W: io::Write>(trace: &Trace, writer: &mut W) -> anyhow::Result<()> {
+    pub fn dump_trace<W: io::Write + ?Sized>(trace: &Trace, writer: &mut W) -> anyhow::Result<()> {
         for fn_call in trace.iter() {
             write!(writer, "{}(", fn_call.name)?;
             for (i, (arg_name, arg_val)) in fn_call.args.iter().enumerate() {

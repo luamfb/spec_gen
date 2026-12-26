@@ -45,5 +45,5 @@ fn main() {
     // use command name as argv[0]
     cli.args.insert(0, cmd_cstr);
 
-    tracer::fork_exec(&cli.args[0], &cli.args);
+    tracer::fork_exec(&cli.args[0], &cli.args, cli.trace_outfile);
 }
