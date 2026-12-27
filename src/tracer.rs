@@ -51,6 +51,39 @@ use nix::{
     },
 };
 
+use nom::{
+    branch::alt,
+    character::complete::{
+        none_of,
+        char,
+        line_ending,
+        space0,
+    },
+    combinator::{
+        eof,
+        map,
+        opt,
+        recognize,
+    },
+    sequence::{
+        delimited,
+        pair,
+        preceded,
+        separated_pair,
+        terminated,
+    },
+    multi::{
+        fold_many0,
+        fold_many1,
+        many0,
+        many1,
+    },
+    number::complete::recognize_float,
+    IResult,
+    Finish,
+    Parser,
+};
+
 use crate::{
     proc_maps,
     debug_info::{DebugInfo, VarLocation},
@@ -191,6 +224,25 @@ enum FnCallArg {
     Float(f32),
 }
 
+impl FnCallArg {
+    fn parse(input: &str) -> Self {
+        let mut is_float = false;
+        for c in input.chars() {
+            if c == '.' {
+                is_float = true;
+            }
+        }
+        if is_float {
+            FnCallArg::Integer(input.parse::<i64>().expect(
+                    "internal error: failed to convert string to integer function argument")
+                as libc::c_ulonglong)
+        } else {
+            FnCallArg::Float(input.parse().expect(
+                    "internal error: failed to convert string to float function argument"))
+        }
+    }
+}
+
 /// data associated with a specific instance of a function call
 #[derive(Debug)]
 struct FnCallData {
@@ -288,7 +340,8 @@ impl Tracer {
                 write!(writer, "{} = ", arg_name)?;
                 match arg_val {
                     FnCallArg::Integer(n) => write!(writer, "{}", n)?,
-                    FnCallArg::Float(n) => write!(writer,"{}", n)?,
+                    // For floats, ensure dot is always printed
+                    FnCallArg::Float(n) => write!(writer,"{:.4}", n)?,
                 }
                 if i + 1 < fn_call.args.len() {
                     write!(writer,", ")?;
@@ -297,6 +350,41 @@ impl Tracer {
             writeln!(writer, ")")?;
         }
         Ok(())
+    }
+
+    /// Load trace from a file.
+    pub fn load_trace<R: io::Read + ?Sized>(reader: &mut R) -> anyhow::Result<Trace> {
+        let mut contents = String::new();
+        reader.read_to_string(&mut contents)
+            .context("error attempting to read trace from file: invalid UTF-8 character found")?;
+        let iresult : IResult<&str, Trace> = many1(terminated(
+                map(
+                    pair(
+                        fold_many1(none_of("("), String::new, |mut s, c| { s.push(c); s }),
+                        delimited(
+                            char('('),
+                            many0(
+                                preceded(
+                                    opt((char(','), space0)),
+                                    separated_pair(
+                                        fold_many1(none_of(" \t="), String::new, |mut s, c| { s.push(c); s }),
+                                        (space0, char('='), space0),
+                                        map(recognize_float, FnCallArg::parse),
+                                    )
+                                )
+                            ),
+                            char(')'),
+                        )
+                    ),
+                    |(name, args)| FnCallData { name, args }
+                ),
+                alt((line_ending, eof))
+        )).parse(&contents);
+
+        match iresult.finish() {
+            Ok((_input, trace)) => Ok(trace),
+            Err(e) => bail!("failed to parse trace from file: {}", e),
+        }
     }
 
     /// Set a breakpoint at the beginning of each function that has a known address.
