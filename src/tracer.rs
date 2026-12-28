@@ -218,7 +218,8 @@ impl Hash for FnData {
     }
 }
 
-#[derive(Debug)]
+/// the value of a single argument in a function call
+#[derive(Debug, PartialEq)]
 enum FnCallArg {
     Integer(libc::c_ulonglong),
     Float(f32),
@@ -233,18 +234,18 @@ impl FnCallArg {
             }
         }
         if is_float {
+            FnCallArg::Float(input.parse().expect(
+                    "internal error: failed to convert string to float function argument"))
+        } else {
             FnCallArg::Integer(input.parse::<i64>().expect(
                     "internal error: failed to convert string to integer function argument")
                 as libc::c_ulonglong)
-        } else {
-            FnCallArg::Float(input.parse().expect(
-                    "internal error: failed to convert string to float function argument"))
         }
     }
 }
 
 /// data associated with a specific instance of a function call
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct FnCallData {
     /// function's name
     pub name: String,
@@ -383,7 +384,7 @@ impl Tracer {
 
         match iresult.finish() {
             Ok((_input, trace)) => Ok(trace),
-            Err(e) => bail!("failed to parse trace from file: {}", e),
+            Err(e) => bail!("failed to parse trace from file: {:?}", e),
         }
     }
 
@@ -637,4 +638,131 @@ fn unix_x86_64_call_conv_nth_reg(regs: &libc::user_regs_struct, n: usize)
 fn async_safe_die(msg: &[u8]) {
     unistd::write(io::stderr(), msg).ok();
     unsafe { libc::_exit(1); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_trace_single_entry_single_arg() {
+        let trace_str = "foo(n = 1)\n";
+        let mut trace_iter = trace_str.as_bytes();
+        let trace = Tracer::load_trace(&mut trace_iter).unwrap();
+        let expected_trace = vec![
+            FnCallData {
+                name: "foo".to_string(),
+                args: vec![("n".to_string(), FnCallArg::Integer(1))],
+            }
+        ];
+        assert_eq!(trace, expected_trace);
+    }
+
+    #[test]
+    fn load_trace_single_entry_multi_args() {
+        let trace_str = "my_fn(arg1 = 6, arg2 = 3, arg3 = 1.5)\n";
+        let mut trace_iter = trace_str.as_bytes();
+        let trace = Tracer::load_trace(&mut trace_iter).unwrap();
+        let expected_trace = vec![
+            FnCallData {
+                name: "my_fn".to_string(),
+                args: vec![
+                    ("arg1".to_string(), FnCallArg::Integer(6)),
+                    ("arg2".to_string(), FnCallArg::Integer(3)),
+                    ("arg3".to_string(), FnCallArg::Float(1.5)),
+                ],
+            }
+        ];
+        assert_eq!(trace, expected_trace);
+    }
+
+    #[test]
+    fn load_trace_multiple_entries() {
+        let trace_str = "printFloat(num = 7.0, fd = 1)
+sqrt(n = 49.0)
+";
+        let mut trace_iter = trace_str.as_bytes();
+        let trace = Tracer::load_trace(&mut trace_iter).unwrap();
+        let expected_trace = vec![
+            FnCallData {
+                name: "printFloat".to_string(),
+                args: vec![
+                    ("num".to_string(), FnCallArg::Float(7.0)),
+                    ("fd".to_string(), FnCallArg::Integer(1)),
+                ],
+            },
+            FnCallData {
+                name: "sqrt".to_string(),
+                args: vec![
+                    ("n".to_string(), FnCallArg::Float(49.0)),
+                ],
+            },
+        ];
+
+    }
+
+    #[test]
+    fn dump_trace_single_entry_single_arg() {
+        let trace = vec![
+            FnCallData {
+                name: "foo".to_string(),
+                args: vec![("n".to_string(), FnCallArg::Integer(1))],
+            }
+        ];
+        let mut mem: Vec<u8> = Vec::new();
+        Tracer::dump_trace(&trace, &mut mem).unwrap();
+
+        let trace_str = String::from_utf8(mem).unwrap();
+        let expected_trace_str = "foo(n = 1)\n";
+        assert_eq!(trace_str, expected_trace_str);
+    }
+
+    #[test]
+    fn dump_trace_multiple_entries() {
+        let trace = vec![
+            FnCallData {
+                name: "printInt".to_string(),
+                args: vec![
+                    ("num".to_string(), FnCallArg::Integer(6)),
+                    ("fd".to_string(), FnCallArg::Integer(1)),
+                ],
+            },
+            FnCallData {
+                name: "fact".to_string(),
+                args: vec![
+                    ("n".to_string(), FnCallArg::Integer(3)),
+                ],
+            },
+            FnCallData {
+                name: "fact".to_string(),
+                args: vec![
+                    ("n".to_string(), FnCallArg::Integer(2)),
+                ],
+            },
+            FnCallData {
+                name: "fact".to_string(),
+                args: vec![
+                    ("n".to_string(), FnCallArg::Integer(1)),
+                ],
+            },
+            FnCallData {
+                name: "fact".to_string(),
+                args: vec![
+                    ("n".to_string(), FnCallArg::Integer(0)),
+                ],
+            },
+        ];
+        let mut mem: Vec<u8> = Vec::new();
+        Tracer::dump_trace(&trace, &mut mem).unwrap();
+
+        let trace_str = String::from_utf8(mem).unwrap();
+        let expected_trace_str = "printInt(num = 6, fd = 1)
+fact(n = 3)
+fact(n = 2)
+fact(n = 1)
+fact(n = 0)
+";
+        assert_eq!(trace_str, expected_trace_str);
+
+    }
 }
