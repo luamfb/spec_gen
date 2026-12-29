@@ -26,7 +26,7 @@ use std::{
 pub struct Cli {
     /// Path to command to be executed and traced
     #[arg(short, long)]
-    pub cmd: PathBuf,
+    pub cmd: Option<PathBuf>,
 
     /// Comma-separated list of arguments to be passed to the tracee
     #[arg(long, value_delimiter = ',')]
@@ -35,4 +35,8 @@ pub struct Cli {
     /// File to write the trace to.
     #[arg(long)]
     pub trace_outfile: Option<String>,
+
+    /// Path of a directory to load traces from
+    #[arg(long)]
+    pub read_traces_from: Option<String>,
 }

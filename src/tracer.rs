@@ -25,6 +25,7 @@ use std::{
     ffi::{
         CStr,
     },
+    path::Path,
     process,
 };
 
@@ -220,7 +221,7 @@ impl Hash for FnData {
 
 /// the value of a single argument in a function call
 #[derive(Debug, PartialEq)]
-enum FnCallArg {
+pub enum FnCallArg {
     Integer(libc::c_ulonglong),
     Float(f32),
 }
@@ -246,7 +247,7 @@ impl FnCallArg {
 
 /// data associated with a specific instance of a function call
 #[derive(Debug, PartialEq)]
-struct FnCallData {
+pub struct FnCallData {
     /// function's name
     pub name: String,
     /// name and value of each argument
@@ -351,6 +352,30 @@ impl Tracer {
             writeln!(writer, ")")?;
         }
         Ok(())
+    }
+
+    /// Load traces from all files in a directory.
+    pub fn load_traces_from_dir(path: &Path) -> anyhow::Result<Vec<Trace>> {
+        let file_iter = fs::read_dir(path)
+            .context(format!("failed to open directory '{}' for loading traces", path.display()))?;
+        let mut traces = Vec::new();
+        for entry in file_iter {
+            let entry_path = entry
+                .context(format!("failed to get entry for directory '{}' for loading traces",
+                        path.display()))?
+                .path();
+            if entry_path.is_dir() {
+                continue; // don't enter subdirectories
+            }
+            let mut file = File::open(&entry_path)
+                .context(format!("failed to open file '{}' for loading trace",
+                        entry_path.display()))?;
+            let cur_trace = Self::load_trace(&mut file)
+                .context(format!("failed to load trace from file '{}'",
+                        entry_path.display()))?;
+            traces.push(cur_trace)
+        }
+        Ok(traces)
     }
 
     /// Load trace from a file.
